@@ -1,0 +1,166 @@
+version: '3.8'
+
+services:
+  # ============================================================
+  # NomadHub 服务
+  # ============================================================
+
+  # ===== NomadHub API =====
+  nomhub-api:
+    build:
+      context: ./app/server
+      dockerfile: Dockerfile
+    container_name: nomhub-api
+    restart: always
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - .env
+    volumes:
+      - nomhub-uploads:/app/uploads
+    depends_on:
+      nomhub-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - nomhub
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ===== NomadHub PostgreSQL =====
+  nomhub-db:
+    image: postgres:15-alpine
+    container_name: nomhub-db
+    restart: always
+    environment:
+      POSTGRES_USER: nomhub
+      POSTGRES_PASSWORD: ${NOMHUB_DB_PASSWORD:-NomHub2026Prod}
+      POSTGRES_DB: nomhub
+    volumes:
+      - nomhub-pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    networks:
+      - nomhub
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nomhub"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ============================================================
+  # NEWAPI 服务
+  # ============================================================
+
+  # ===== NEWAPI =====
+  new-api:
+    image: calciumion/new-api:latest
+    container_name: new-api
+    restart: always
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      - SQL_DSN=root:${NEWAPI_DB_PASSWORD:-NewApi2026Prod}@tcp(newapi-db:3306)/new_api
+      - REDIS_CONN_STRING=redis://:${REDIS_PASSWORD:-Redis2026Shared}@redis:6379/1
+      - SESSION_SECRET=${NEWAPI_SESSION_SECRET:-REPLACE_ME_NEWAPI}
+    volumes:
+      - newapi-data:/data
+    depends_on:
+      newapi-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - newapi
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/status"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ===== NEWAPI MySQL =====
+  newapi-db:
+    image: mysql:8.0
+    container_name: newapi-db
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: ${NEWAPI_DB_PASSWORD:-NewApi2026Prod}
+      MYSQL_DATABASE: new_api
+    volumes:
+      - newapi-mysqldata:/var/lib/mysql
+    ports:
+      - "127.0.0.1:3306:3306"
+    networks:
+      - newapi
+    command: --default-authentication-plugin=mysql_native_password --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ============================================================
+  # 3x-ui (Xray VPN) 服务
+  # ============================================================
+
+  # ===== 3x-ui 面板 + Xray-core =====
+  xui:
+    image: enwaiaa/x-ui:latest
+    container_name: x-ui
+    restart: always
+    ports:
+      # 管理面板（Nginx反代，只绑本地）
+      - "127.0.0.1:2053:2053"
+      # VLESS + Reality 对外端口（不与Nginx 443冲突）
+      - "44301:44301"
+    volumes:
+      - xui-db:/etc/x-ui
+      - xui-cert:/root/cert
+    environment:
+      - XRAY_VMESS_AES_128_GCM=AUTO
+    networks:
+      - vpn
+
+  # ============================================================
+  # 共享服务
+  # ============================================================
+
+  # ===== Redis（NomadHub db0 + NEWAPI db1）=====
+  redis:
+    image: redis:7-alpine
+    container_name: shared-redis
+    restart: always
+    command: redis-server --requirepass ${REDIS_PASSWORD:-Redis2026Shared} --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redisdata:/data
+    ports:
+      - "127.0.0.1:6379:6379"
+    networks:
+      - nomhub
+      - newapi
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-Redis2026Shared}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  nomhub-pgdata:
+  nomhub-uploads:
+  newapi-mysqldata:
+  newapi-data:
+  redisdata:
+  xui-db:
+  xui-cert:
+
+networks:
+  nomhub:
+    driver: bridge
+  newapi:
+    driver: bridge
+  vpn:
+    driver: bridge
